@@ -1,0 +1,548 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>ポイントクイック</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+</head>
+<body class="bg-slate-50 text-slate-900 select-none">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useMemo, useRef } = React;
+
+    const STORAGE_KEY = 'point_quick_cards_v1';
+
+    const DEFAULT_CARDS = [
+      {
+        id: 'rakuten',
+        name: '楽天ポイント',
+        kana: 'らくてん',
+        tags: ['コンビニ', 'マクド', 'ミスド', 'くら寿司', '楽天'],
+        mode: 'dynamic',
+        color: '#BF0000',
+        pinned: true,
+        appUrl: 'https://r10.to/rakuten-point',
+        code: ''
+      },
+      {
+        id: 'vpoint',
+        name: 'Vポイント',
+        kana: 'ぶい',
+        tags: ['TSUTAYA', 'ファミマ', 'SMBC', 'ガスト', 'V'],
+        mode: 'dynamic',
+        color: '#005BAC',
+        pinned: true,
+        appUrl: 'https://web.tsite.jp/',
+        code: ''
+      },
+      {
+        id: 'ponta',
+        name: 'Pontaポイント',
+        kana: 'ぽんた',
+        tags: ['ローソン', 'ケンタッキー', 'au', 'リクルート', 'ポンタ'],
+        mode: 'dynamic',
+        color: '#FF6B00',
+        pinned: true,
+        appUrl: 'https://www.ponta.jp/',
+        code: ''
+      },
+      {
+        id: 'dpoint',
+        name: 'dポイント',
+        kana: 'でぃー',
+        tags: ['ドコモ', 'マツキヨ', '高島屋', 'メルカリ', 'd'],
+        mode: 'dynamic',
+        color: '#E60012',
+        pinned: false,
+        appUrl: 'https://dpoint.docomo.ne.jp/',
+        code: ''
+      },
+      {
+        id: 'waon',
+        name: 'WAON POINT',
+        kana: 'わおん',
+        tags: ['イオン', 'マックスバリュ', 'ウエルシア', 'AEON'],
+        mode: 'static',
+        color: '#0075C2',
+        pinned: false,
+        appUrl: '',
+        code: '0400123456789'
+      }
+    ];
+
+    function BarcodeIcon({ className = 'w-6 h-6' }) {
+      return (
+        <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
+          <rect x="2" y="4" width="2" height="16" rx="0.5" />
+          <rect x="5.5" y="4" width="1" height="16" />
+          <rect x="8" y="4" width="2.5" height="16" rx="0.5" />
+          <rect x="12" y="4" width="1.2" height="16" />
+          <rect x="14.8" y="4" width="2.2" height="16" rx="0.5" />
+          <rect x="18.5" y="4" width="1" height="16" />
+          <rect x="21" y="4" width="1.5" height="16" rx="0.5" />
+        </svg>
+      );
+    }
+
+    function StaticBarcode({ code }) {
+      const clean = (code || '00000000').replace(/\s+/g, '');
+      const bars = useMemo(() => {
+        const list = [];
+        for (let i = 0; i < clean.length; i++) {
+          const n = clean.charCodeAt(i);
+          list.push((n % 3) + 1);
+          list.push((i % 2) + 1);
+        }
+        return list;
+      }, [clean]);
+
+      return (
+        <div className="bg-white p-5 rounded-2xl border border-slate-200 flex flex-col items-center">
+          <div className="h-24 w-full flex items-stretch justify-center gap-[2px]">
+            {bars.map((w, idx) => (
+              <div
+                key={idx}
+                className="bg-slate-950"
+                style={{ width: `${w * 2.5}px` }}
+              />
+            ))}
+          </div>
+          <div className="mt-3 font-mono text-lg tracking-[0.22em] text-slate-900">
+            {clean}
+          </div>
+        </div>
+      );
+    }
+
+    function App() {
+      const [cards, setCards] = useState(() => {
+        try {
+          const saved = localStorage.getItem(STORAGE_KEY);
+          return saved ? JSON.parse(saved) : DEFAULT_CARDS;
+        } catch {
+          return DEFAULT_CARDS;
+        }
+      });
+      const [query, setQuery] = useState('');
+      const [activeCard, setActiveCard] = useState(null);
+      const [countdown, setCountdown] = useState(55);
+      const [editingCard, setEditingCard] = useState(null);
+      const [showForm, setShowForm] = useState(false);
+
+      // 並び替え用（長押しドラッグ）
+      const [draggingId, setDraggingId] = useState(null);
+      const [dragOverId, setDragOverId] = useState(null);
+      const pressTimerRef = useRef(null);
+      const suppressClickRef = useRef(false);
+
+      useEffect(() => {
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(cards));
+        } catch {}
+      }, [cards]);
+
+      useEffect(() => {
+        if (!activeCard || activeCard.mode !== 'dynamic') return;
+        setCountdown(55);
+        const timer = setInterval(() => {
+          setCountdown((prev) => (prev <= 1 ? 60 : prev - 1));
+        }, 1000);
+        return () => clearInterval(timer);
+      }, [activeCard]);
+
+      // ファビコンをバーコードアイコンに
+      useEffect(() => {
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#0f172a"><rect x="2" y="4" width="2" height="16"/><rect x="5.5" y="4" width="1" height="16"/><rect x="8" y="4" width="2.5" height="16"/><rect x="12" y="4" width="1.2" height="16"/><rect x="14.8" y="4" width="2.2" height="16"/><rect x="18.5" y="4" width="1" height="16"/><rect x="21" y="4" width="1.5" height="16"/></svg>`;
+        let link = document.querySelector("link[rel='icon']");
+        if (!link) {
+          link = document.createElement('link');
+          link.rel = 'icon';
+          document.head.appendChild(link);
+        }
+        link.href = 'data:image/svg+xml,' + encodeURIComponent(svg);
+      }, []);
+
+      const filtered = useMemo(() => {
+        const q = query.trim().toLowerCase();
+        if (!q) return cards;
+        return cards.filter((c) => {
+          const hay = [c.name, c.kana, ...(c.tags || [])].join(' ').toLowerCase();
+          return hay.includes(q);
+        });
+      }, [cards, query]);
+
+      const pinnedCards = filtered.filter((c) => c.pinned);
+      const otherCards = filtered.filter((c) => !c.pinned);
+
+      const startLongPress = (id) => {
+        clearTimeout(pressTimerRef.current);
+        pressTimerRef.current = setTimeout(() => {
+          suppressClickRef.current = true;
+          setDraggingId(id);
+          if (navigator.vibrate) navigator.vibrate(25);
+        }, 380);
+      };
+
+      const cancelLongPress = () => {
+        clearTimeout(pressTimerRef.current);
+      };
+
+      const handleDropReorder = (targetId) => {
+        if (!draggingId || draggingId === targetId) return;
+        setCards((prev) => {
+          const next = [...prev];
+          const fromIdx = next.findIndex((c) => c.id === draggingId);
+          const toIdx = next.findIndex((c) => c.id === targetId);
+          if (fromIdx === -1 || toIdx === -1) return prev;
+          const [moved] = next.splice(fromIdx, 1);
+          // 同じpinnedグループに合わせる
+          moved.pinned = next[toIdx]?.pinned ?? moved.pinned;
+          next.splice(toIdx, 0, moved);
+          return next;
+        });
+      };
+
+      const finishDrag = () => {
+        cancelLongPress();
+        setDraggingId(null);
+        setDragOverId(null);
+        setTimeout(() => {
+          suppressClickRef.current = false;
+        }, 80);
+      };
+
+      const togglePin = (e, id) => {
+        e.stopPropagation();
+        setCards((prev) => prev.map((c) => (c.id === id ? { ...c, pinned: !c.pinned } : c)));
+      };
+
+      const openEdit = (e, card) => {
+        e.stopPropagation();
+        setEditingCard({ ...card, tagsText: (card.tags || []).join(', ') });
+        setShowForm(true);
+      };
+
+      const openNew = () => {
+        setEditingCard({
+          id: 'custom-' + Date.now(),
+          name: '',
+          kana: '',
+          tagsText: '',
+          mode: 'dynamic',
+          color: '#0f172a',
+          pinned: false,
+          appUrl: '',
+          code: ''
+        });
+        setShowForm(true);
+      };
+
+      const saveCard = (e) => {
+        e.preventDefault();
+        if (!editingCard.name.trim()) return;
+        const payload = {
+          ...editingCard,
+          tags: (editingCard.tagsText || '')
+            .split(/[,、\s]+/)
+            .map((s) => s.trim())
+            .filter(Boolean)
+        };
+        delete payload.tagsText;
+
+        setCards((prev) => {
+          const exists = prev.some((c) => c.id === payload.id);
+          return exists ? prev.map((c) => (c.id === payload.id ? payload : c)) : [...prev, payload];
+        });
+        setShowForm(false);
+        setEditingCard(null);
+      };
+
+      const deleteCard = (id) => {
+        setCards((prev) => prev.filter((c) => c.id !== id));
+        setShowForm(false);
+        setEditingCard(null);
+      };
+
+      const renderCard = (card) => {
+        const isDragging = draggingId === card.id;
+        const isOver = dragOverId === card.id && draggingId && draggingId !== card.id;
+
+        return (
+          <div
+            key={card.id}
+            data-card-id={card.id}
+            onPointerDown={() => startLongPress(card.id)}
+            onPointerUp={finishDrag}
+            onPointerCancel={finishDrag}
+            onPointerMove={(e) => {
+              if (!draggingId) return;
+              const el = document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-card-id]');
+              const overId = el?.getAttribute('data-card-id');
+              if (overId && overId !== draggingId) {
+                setDragOverId(overId);
+                handleDropReorder(overId);
+              }
+            }}
+            onClick={() => {
+              if (suppressClickRef.current) return;
+              setActiveCard(card);
+            }}
+            style={{ borderLeftColor: card.color || '#0f172a' }}
+            className={`bg-white rounded-2xl p-4 border-l-4 shadow-sm flex items-center justify-between gap-3 cursor-pointer transition-all duration-150 ${
+              isDragging ? 'scale-[1.03] shadow-xl ring-2 ring-slate-900 z-20 opacity-95' : ''
+            } ${isOver ? 'translate-y-1' : ''}`}
+          >
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2">
+                <span className="font-bold text-base truncate">{card.name}</span>
+                <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 shrink-0">
+                  {card.mode === 'dynamic' ? '変動・公式起動' : '固定バーコード'}
+                </span>
+              </div>
+              {(card.tags || []).length > 0 && (
+                <div className="text-xs text-slate-400 truncate mt-1">
+                  {(card.tags || []).join(' / ')}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={(e) => togglePin(e, card.id)}
+                className={`px-2.5 py-1.5 rounded-lg text-xs font-medium ${
+                  card.pinned ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-500'
+                }`}
+              >
+                {card.pinned ? '固定中' : 'ピン'}
+              </button>
+              <button
+                type="button"
+                onClick={(e) => openEdit(e, card)}
+                className="px-2.5 py-1.5 rounded-lg text-xs bg-slate-100 text-slate-600"
+              >
+                編集
+              </button>
+            </div>
+          </div>
+        );
+      };
+
+      return (
+        <div className="max-w-md mx-auto min-h-screen pb-24">
+          {/* ヘッダー */}
+          <header className="sticky top-0 z-10 bg-slate-50/95 backdrop-blur border-b border-slate-200 px-4 py-3">
+            <div className="flex items-center justify-between mb-2.5">
+              <div className="flex items-center gap-2">
+                <BarcodeIcon className="w-6 h-6 text-slate-900" />
+                <h1 className="font-bold text-lg">ポイントクイック</h1>
+              </div>
+              <button
+                type="button"
+                onClick={openNew}
+                className="px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold"
+              >
+                ＋ 追加
+              </button>
+            </div>
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="検索（楽天・V・ポンタ・ファミマ・ローソン）"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-slate-200 text-sm outline-none focus:ring-2 focus:ring-slate-900"
+            />
+          </header>
+
+          <main className="px-4 pt-4 space-y-6">
+            <p className="text-[11px] text-slate-400">
+              ※ カードを長押し（約0.4秒）すると自由に並び替えできます。
+            </p>
+
+            {pinnedCards.length > 0 && (
+              <section className="space-y-2.5">
+                <h2 className="text-xs font-bold text-slate-500">よく使うポイント</h2>
+                {pinnedCards.map(renderCard)}
+              </section>
+            )}
+
+            <section className="space-y-2.5">
+              <h2 className="text-xs font-bold text-slate-500">すべて</h2>
+              {otherCards.length > 0 ? otherCards.map(renderCard) : (
+                <div className="text-center text-sm text-slate-400 py-8">該当するポイントがありません</div>
+              )}
+            </section>
+          </main>
+
+          {/* バーコード / 公式起動モーダル */}
+          {activeCard && (
+            <div
+              onClick={() => setActiveCard(null)}
+              className="fixed inset-0 z-50 bg-black/60 flex items-end sm:items-center justify-center p-4"
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="bg-white w-full max-w-md rounded-3xl p-6 space-y-5"
+              >
+                <div className="flex items-center justify-between">
+                  <h3 className="font-bold text-xl">{activeCard.name}</h3>
+                  <button
+                    type="button"
+                    onClick={() => setActiveCard(null)}
+                    className="px-3 py-1 rounded-full bg-slate-100 text-sm"
+                  >
+                    閉じる
+                  </button>
+                </div>
+
+                {activeCard.mode === 'dynamic' ? (
+                  <div className="bg-slate-50 rounded-2xl p-5 text-center space-y-3 border border-slate-200">
+                    <div className="text-xs font-bold text-amber-700 bg-amber-100 inline-block px-3 py-1 rounded-full">
+                      変動バーコード（ワンタイム）
+                    </div>
+                    <p className="text-sm text-slate-600 leading-relaxed">
+                      セキュリティ上、自前アプリで固定表示できないため、公式アプリ／画面を即座に開きます。
+                    </p>
+                    <div className="text-xs text-slate-400">
+                      更新目安：残り <span className="font-mono font-bold text-slate-700">{countdown}</span> 秒
+                    </div>
+                    {activeCard.appUrl ? (
+                      <a
+                        href={activeCard.appUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="block w-full py-3.5 rounded-2xl bg-slate-900 text-white font-bold text-center"
+                      >
+                        公式画面を開く
+                      </a>
+                    ) : (
+                      <div className="text-xs text-rose-600">URLが未設定です。編集から登録してください。</div>
+                    )}
+                  </div>
+                ) : (
+                  <StaticBarcode code={activeCard.code} />
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 追加・編集モーダル */}
+          {showForm && editingCard && (
+            <div
+              onClick={() => setShowForm(false)}
+              className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
+            >
+              <form
+                onClick={(e) => e.stopPropagation()}
+                onSubmit={saveCard}
+                className="bg-white w-full max-w-md rounded-3xl p-6 space-y-4"
+              >
+                <h3 className="font-bold text-lg">
+                  {cards.some((c) => c.id === editingCard.id) ? 'ポイントを編集' : 'ポイントを追加'}
+                </h3>
+
+                <label className="block text-xs text-slate-600">
+                  名前
+                  <input
+                    required
+                    value={editingCard.name}
+                    onChange={(e) => setEditingCard({ ...editingCard, name: e.target.value })}
+                    className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                  />
+                </label>
+
+                <label className="block text-xs text-slate-600">
+                  ひらがな・別名
+                  <input
+                    value={editingCard.kana || ''}
+                    onChange={(e) => setEditingCard({ ...editingCard, kana: e.target.value })}
+                    className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                  />
+                </label>
+
+                <label className="block text-xs text-slate-600">
+                  使える店タグ（カンマ区切り）
+                  <input
+                    value={editingCard.tagsText || ''}
+                    onChange={(e) => setEditingCard({ ...editingCard, tagsText: e.target.value })}
+                    placeholder="ファミマ, ローソン, コンビニ"
+                    className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                  />
+                </label>
+
+                <label className="block text-xs text-slate-600">
+                  方式
+                  <select
+                    value={editingCard.mode}
+                    onChange={(e) => setEditingCard({ ...editingCard, mode: e.target.value })}
+                    className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                  >
+                    <option value="dynamic">変動バーコード（公式起動）</option>
+                    <option value="static">固定バーコード（画面表示）</option>
+                  </select>
+                </label>
+
+                {editingCard.mode === 'dynamic' ? (
+                  <label className="block text-xs text-slate-600">
+                    公式アプリ／WebのURL
+                    <input
+                      value={editingCard.appUrl || ''}
+                      onChange={(e) => setEditingCard({ ...editingCard, appUrl: e.target.value })}
+                      placeholder="https://..."
+                      className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                    />
+                  </label>
+                ) : (
+                  <label className="block text-xs text-slate-600">
+                    会員番号
+                    <input
+                      value={editingCard.code || ''}
+                      onChange={(e) => setEditingCard({ ...editingCard, code: e.target.value })}
+                      className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                    />
+                  </label>
+                )}
+
+                <div className="flex items-center justify-between pt-2">
+                  {cards.some((c) => c.id === editingCard.id) ? (
+                    <button
+                      type="button"
+                      onClick={() => deleteCard(editingCard.id)}
+                      className="px-3 py-2 rounded-xl text-xs text-rose-600 bg-rose-50"
+                    >
+                      削除
+                    </button>
+                  ) : <div />}
+
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowForm(false)}
+                      className="px-4 py-2 rounded-xl text-sm bg-slate-100"
+                    >
+                      キャンセル
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-5 py-2 rounded-xl text-sm bg-slate-900 text-white font-bold"
+                    >
+                      保存
+                    </button>
+                  </div>
+                </div>
+              </form>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+  </script>
+</body>
+</html>
